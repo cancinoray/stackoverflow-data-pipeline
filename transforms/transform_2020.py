@@ -1,135 +1,102 @@
-from pyspark.sql import SparkSession
-from pyspark.sql.functions import col, when, lit, regexp_replace, concat_ws, monotonically_increasing_id, split, lower
-from pyspark.sql import types
+import pandas as pd
+import numpy as np
+
+
+def _comp_bucket(series):
+    s = pd.to_numeric(series, errors="coerce")
+    conditions = [
+        s.isna(),
+        s == 0,
+        s < 10000,
+        (s >= 10000) & (s < 20000),
+        (s >= 20000) & (s < 30000),
+        (s >= 30000) & (s < 40000),
+        (s >= 40000) & (s < 50000),
+        (s >= 50000) & (s < 60000),
+        (s >= 60000) & (s < 70000),
+        (s >= 70000) & (s < 80000),
+        (s >= 80000) & (s < 90000),
+        (s >= 90000) & (s < 100000),
+        (s >= 100000) & (s < 110000),
+        (s >= 110000) & (s < 120000),
+        (s >= 120000) & (s < 130000),
+        (s >= 130000) & (s < 140000),
+        (s >= 140000) & (s < 150000),
+        (s >= 150000) & (s < 160000),
+        (s >= 160000) & (s < 170000),
+        s > 200000,
+    ]
+    choices = [
+        None, "0", "<10,000", "10,000 - 20,000", "20,000 - 30,000", "30,000 - 40,000",
+        "40,000 - 50,000", "50,000 - 60,000", "60,000 - 70,000", "70,000 - 80,000",
+        "80,000 - 90,000", "90,000 - 100,000", "100,000 - 110,000", "110,000 - 120,000",
+        "120,000 - 130,000", "130,000 - 140,000", "140,000 - 150,000", "150,000 - 160,000",
+        "160,000 - 170,000", ">200,000",
+    ]
+    return np.select(conditions, choices, default=None)
 
 
 def transform_2020(df):
-    df_2020_raw = df.select(
-        "Country",
-        "EdLevel",
-        "DevType",
-        "YearsCode",
-        "JobSat",
-        "ConvertedComp",
-        "LanguageWorkedWith",
-        "LanguageDesireNextYear",
-        "OpSys",
-        "Age",
-        "Gender",
+    df = df[["Country", "EdLevel", "DevType", "YearsCode", "JobSat", "ConvertedComp",
+             "LanguageWorkedWith", "LanguageDesireNextYear", "OpSys", "Age", "Gender"]].copy()
+
+    df["DevType"] = df["DevType"].astype(str).str.split(";").str[0]
+
+    df = df.rename(columns={
+        "Country": "country",
+        "Age": "age",
+        "Gender": "sex",
+        "DevType": "occupation",
+        "YearsCode": "experience_years",
+        "ConvertedComp": "annual_compensation",
+        "LanguageWorkedWith": "prog_language_proficient_in",
+        "LanguageDesireNextYear": "prog_language_desired",
+        "JobSat": "job_satisfaction",
+        "OpSys": "os_used",
+        "EdLevel": "education",
+    })
+
+    df["year"] = "2020"
+    df["tech_own"] = None
+
+    reordered = ["year", "country", "sex", "age", "education", "occupation",
+                 "experience_years", "annual_compensation", "job_satisfaction",
+                 "tech_own", "os_used", "prog_language_proficient_in", "prog_language_desired"]
+    df = df[reordered].copy()
+
+    df["year"] = pd.to_numeric(df["year"], errors="coerce").astype("Int64")
+
+    exp = pd.to_numeric(df["experience_years"], errors="coerce")
+    df["experience_years"] = np.select(
+        [exp < 2, (exp >= 2) & (exp <= 5), (exp >= 6) & (exp <= 10), exp > 10],
+        ["<2", "2-5", "6-10", "11+"],
+        default=None
     )
 
-    df_2020_raw = df_2020_raw.withColumn(
-        "DevType", split(col("DevType"), ";")[0])
-
-    df_2020_raw = df_2020_raw.select(
-        col("Country").alias("country"),
-        col("Age").alias("age"),
-        col("Gender").alias("sex"),
-        col("DevType").alias("occupation"),
-        col("YearsCode").alias("experience_years"),
-        col("ConvertedComp").alias("annual_compensation"),
-        col("LanguageWorkedWith").alias("prog_language_proficient_in"),
-        col("LanguageWorkedWith").alias("prog_language_desired"),
-        col("JobSat").alias("job_satisfaction"),
-        col("OpSys").alias("os_used"),
-        col("EdLevel").alias("education"),
+    age = pd.to_numeric(df["age"], errors="coerce")
+    df["age"] = np.select(
+        [age.isna(), age < 20, (age >= 20) & (age <= 24), (age >= 25) & (age <= 29),
+         (age >= 30) & (age <= 34), (age >= 35) & (age <= 39), (age >= 40) & (age <= 50),
+         (age >= 51) & (age <= 60)],
+        ["null", "< 20", "20-24", "25-29", "30-34", "35-39", "40-50", "51-60"],
+        default=">60"
     )
 
-    # adding year column
-    df_2020_raw = df_2020_raw.withColumn("year", lit("2020"))
-    # adding new columns
-    new_columns = ["tech_own"]
-    for col_name in new_columns:
-        df_2020_raw = df_2020_raw.withColumn(col_name, lit(None))
-
-    # Reorder columns
-    reordered_columns = [
-        "year",
-        "country",
-        "sex",
-        "age",
-        "education",
-        "occupation",
-        "experience_years",
-        "annual_compensation",
-        "job_satisfaction",
-        "tech_own",
-        "os_used",
-        "prog_language_proficient_in",
-        "prog_language_desired"
-    ]
-
-    df_2020 = df_2020_raw.select(*reordered_columns)
-
-    # schema validation and editing
-    df_2020 = df_2020.withColumn("year", col("year").cast(types.IntegerType())) \
-        .withColumn("tech_own", col("tech_own").cast("string")) \
-
-
-    df_2020 = df_2020.withColumn(
-        "experience_years",
-        when(col("experience_years").cast("int") < 2, "<2")
-        .when((col("experience_years").cast("int") >= 2) & (col("experience_years").cast("int") <= 5), "2-5")
-        .when((col("experience_years").cast("int") >= 6) & (col("experience_years").cast("int") <= 10), "6-10")
-        .when(col("experience_years").cast("int") > 10, "11+")
-        .otherwise(None)
+    df["sex"] = np.select(
+        [df["sex"] == "Man", df["sex"] == "Woman"],
+        ["Male", "Female"],
+        default=None
     )
 
-    df_2020 = df_2020.withColumn(
-        "age",
-        when(col("age").isNull(), "null")
-        .when(col("age") < 20, "< 20")
-        .when((col("age") >= 20) & (col("age") <= 24), "20-24")
-        .when((col("age") >= 25) & (col("age") <= 29), "25-29")
-        .when((col("age") >= 30) & (col("age") <= 34), "30-34")
-        .when((col("age") >= 35) & (col("age") <= 39), "35-39")
-        .when((col("age") >= 40) & (col("age") <= 50), "40-50")
-        .when((col("age") >= 51) & (col("age") <= 60), "51-60")
-        .otherwise(">60")
+    df["annual_compensation_usd"] = _comp_bucket(df["annual_compensation"])
+    df = df.drop(columns=["annual_compensation"])
+
+    df["os_used"] = np.select(
+        [df["os_used"] == "Windows", df["os_used"] == "Linux-based",
+         df["os_used"] == "MacOS", df["os_used"] == "NA"],
+        ["Windows", "Linux", "Mac OS", None],
+        default="Others"
     )
 
-    df_2020 = df_2020.withColumn(
-        "sex",
-        when(col("sex") == "Man", "Male")
-        .when(col("sex") == "Woman", "Female")
-        .otherwise(None)
-    )
-
-    df_2020 = df_2020.withColumn(
-        "annual_compensation_usd",
-        when(col("annual_compensation").isNull(), None)
-        .when(col("annual_compensation") == 0, "0")
-        .when(col("annual_compensation") < 10000, "<10,000")
-        .when((col("annual_compensation") >= 10000) & (col("annual_compensation") < 20000), "10,000 - 20,000")
-        .when((col("annual_compensation") >= 20000) & (col("annual_compensation") < 30000), "20,000 - 30,000")
-        .when((col("annual_compensation") >= 30000) & (col("annual_compensation") < 40000), "30,000 - 40,000")
-        .when((col("annual_compensation") >= 40000) & (col("annual_compensation") < 50000), "40,000 - 50,000")
-        .when((col("annual_compensation") >= 50000) & (col("annual_compensation") < 60000), "50,000 - 60,000")
-        .when((col("annual_compensation") >= 60000) & (col("annual_compensation") < 70000), "60,000 - 70,000")
-        .when((col("annual_compensation") >= 70000) & (col("annual_compensation") < 80000), "70,000 - 80,000")
-        .when((col("annual_compensation") >= 80000) & (col("annual_compensation") < 90000), "80,000 - 90,000")
-        .when((col("annual_compensation") >= 90000) & (col("annual_compensation") < 100000), "90,000 - 100,000")
-        .when((col("annual_compensation") >= 100000) & (col("annual_compensation") < 110000), "100,000 - 110,000")
-        .when((col("annual_compensation") >= 110000) & (col("annual_compensation") < 120000), "110,000 - 120,000")
-        .when((col("annual_compensation") >= 120000) & (col("annual_compensation") < 130000), "120,000 - 130,000")
-        .when((col("annual_compensation") >= 130000) & (col("annual_compensation") < 140000), "130,000 - 140,000")
-        .when((col("annual_compensation") >= 140000) & (col("annual_compensation") < 150000), "140,000 - 150,000")
-        .when((col("annual_compensation") >= 150000) & (col("annual_compensation") < 160000), "150,000 - 160,000")
-        .when((col("annual_compensation") >= 160000) & (col("annual_compensation") < 170000), "160,000 - 170,000")
-        .when(col("annual_compensation") > 200000, ">200,000")
-        .otherwise(None)
-    )
-    # Drop the original column
-    df_2020 = df_2020 .drop("annual_compensation")
-
-    df_2020 = df_2020.withColumn(
-        "os_used",
-        when(col("os_used") == "Windows", "Windows")
-        .when(col("os_used") == "Linux-based", "Linux")
-        .when(col("os_used") == "MacOS", "Mac OS")
-        .when(col("os_used") == "NA", None)
-        .otherwise("Others")
-    )
-
-    df_2020.show()
-    return df_2020
+    print(df.head())
+    return df

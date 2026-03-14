@@ -1,8 +1,6 @@
-from pyspark.sql import SparkSession
-from pyspark.sql.functions import col, when, lit, regexp_replace, concat_ws, monotonically_increasing_id
-from pyspark.sql import types
-from google.cloud import storage
 import os
+import pandas as pd
+from google.cloud import bigquery
 
 from transforms.transform_2011 import transform_2011
 from transforms.transform_2012 import transform_2012
@@ -18,6 +16,8 @@ from transforms.transform_2021 import transform_2021
 from transforms.transform_2022 import transform_2022
 from transforms.transform_2023 import transform_2023
 from transforms.transform_2024 import transform_2024
+
+LOCAL_CLEANED_DIR = "/usr/local/airflow/survey_outputs/cleaned_csv"
 
 
 def apply_transformation(df, year):
@@ -45,58 +45,37 @@ def apply_transformation(df, year):
         raise ValueError(f"No transformation defined for year {year}")
 
 
-# ========== Main Orchestration Function ==========
 def transform_and_upload_to_bigquery(start_year=2011, end_year=2024):
-    bucket_name = os.getenv(
-        "GCS_BUCKET", "gsbucket-stackoverflow-survey-456106")
-    # replace if not using env var
     bq_project = os.getenv("GCP_PROJECT", "stackoverflow-survey-456106")
     bq_dataset = os.getenv("GCP_BGQUERY", "stackoverflow_survey_dataset")
 
-    # Initialize Spark
-    spark = SparkSession.builder \
-        .appName("StackOverflowSurveyCleaner") \
-        .config("spark.jars.packages", "com.google.cloud.spark:spark-bigquery-with-dependencies_2.12:0.36.1") \
-        .getOrCreate()
-
-    # Initialize GCS client
-    storage_client = storage.Client()
+    bq_client = bigquery.Client(project=bq_project)
 
     for year in range(start_year, end_year + 1):
-        source_blob_name = f"cleaned_csv/{year}-survey.csv"
-        local_path = f"/tmp/{year}-survey.csv"
+        csv_path = os.path.join(LOCAL_CLEANED_DIR, f"{year}-survey.csv")
+
+        if not os.path.exists(csv_path):
+            print(f"File not found for year {year}: {csv_path}, skipping.")
+            continue
 
         try:
-            bucket = storage_client.bucket(bucket_name)
-            blob = bucket.blob(source_blob_name)
+            df = pd.read_csv(csv_path, encoding='latin1', low_memory=False)
+            print(f"Loaded {year} CSV: {len(df)} rows")
 
-            if not blob.exists():
-                print(f"File not found in GCS for year {year}, skipping.")
-                continue
-
-            blob.download_to_filename(local_path)
-            print(f"Downloaded {source_blob_name} to {local_path}")
-
-            df = spark.read.csv(local_path, header=True, inferSchema=True)
-
-            # Apply year-specific transformation
             cleaned_df = apply_transformation(df, year)
+            print(f"Transformed {year}: {len(cleaned_df)} rows")
 
-            # Upload to BigQuery
-            bq_table = f"{bq_dataset}.{year}_survey"
+            table_id = f"{bq_project}.{bq_dataset}.{year}_survey"
+            job_config = bigquery.LoadJobConfig(
+                write_disposition=bigquery.WriteDisposition.WRITE_TRUNCATE,
+                autodetect=True,
+            )
 
-            cleaned_df.write \
-                .format("bigquery") \
-                .option("table", bq_table) \
-                .option("temporaryGcsBucket", bucket_name) \
-                .option("writeMethod", "direct") \
-                .mode("overwrite") \
-                .save()
-
-            print(f"Uploaded to BigQuery: {bq_table}")
-            os.remove(local_path)
+            job = bq_client.load_table_from_dataframe(
+                cleaned_df, table_id, job_config=job_config
+            )
+            job.result()
+            print(f"Uploaded to BigQuery: {table_id}")
 
         except Exception as e:
             print(f"Error processing year {year}: {e}")
-
-    spark.stop()
